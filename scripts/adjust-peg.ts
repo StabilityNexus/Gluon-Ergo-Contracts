@@ -8,7 +8,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { Box } from "@fleet-sdk/common";
-import { RECOMMENDED_MIN_FEE_VALUE, SAFE_MIN_BOX_VALUE } from "@fleet-sdk/core";
+import { RECOMMENDED_MIN_FEE_VALUE } from "@fleet-sdk/core";
 import { parse } from "@fleet-sdk/serializer";
 import {
   addressOf,
@@ -75,7 +75,7 @@ run(async () => {
 
     requireFreshOracle(oracle, height);
     const inputs = selectInputs(await node.unspentByAddress(caller), {
-      nanoErgs: RECOMMENDED_MIN_FEE_VALUE + SAFE_MIN_BOX_VALUE,
+      nanoErgs: RECOMMENDED_MIN_FEE_VALUE,
     });
     const tx = adjustPegTx({ height, minFee, reactor, oracle, inputs, recipient: caller });
     previous = await checkOrSubmit(node, await signTransaction(node, tx, [key]), values.submit);

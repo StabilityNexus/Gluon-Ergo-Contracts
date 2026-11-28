@@ -7,10 +7,18 @@ import { compilerVersion } from "../lib/compile.ts";
 import { bootstrapParameters, contractConstants, readDeployment } from "../lib/config.ts";
 import { deploymentFromRecord } from "../sdk/src/deployments/fromRecord.ts";
 import { GluonError } from "../sdk/src/errors.ts";
-import { crashCushion, protonLeverage } from "../sdk/src/math.ts";
+import {
+  BUCKETS,
+  adjustPeg,
+  crashCushion,
+  elapsedBuckets,
+  pegAdjustments,
+  protonLeverage,
+  shiftVolumes,
+} from "../sdk/src/math.ts";
 import { oracleAge, oraclePrice, requireFreshOracle } from "../sdk/src/oracle.ts";
 import { readReactor } from "../sdk/src/reactor.ts";
-import { BUYBACK_TREE, GOLD, MIN_FEE, reactorTree, setup } from "./helpers.ts";
+import { BUYBACK_TREE, GOLD, MIN_FEE, reactorState, reactorTree, setup } from "./helpers.ts";
 
 describe("SDK Math and Oracle (A3)", () => {
   it("protonLeverage is 1.5 at q = 0.6 and undefined from q = 0.99", () => {
@@ -139,5 +147,37 @@ describe("SDK Math and Oracle (A3)", () => {
       expect((e as GluonError).code).toBe("ORACLE_STALE");
       expect((e as GluonError).message).toContain("is -1 blocks old");
     }
+  });
+
+  it("elapsedBuckets and shiftVolumes clamp negative and out-of-range deltas", () => {
+    expect(elapsedBuckets(1000, 2000n)).toBe(0);
+    expect(elapsedBuckets(1000, 1000n)).toBe(0);
+    expect(elapsedBuckets(1000 + 20 * 720, 1000n)).toBe(BUCKETS);
+
+    const volumes = Array.from({ length: BUCKETS }, (_, i) => BigInt(i + 1));
+    expect(shiftVolumes(volumes, -3, 5n)).toEqual([6n, ...volumes.slice(1)]);
+    expect(shiftVolumes(volumes, 25, 5n)).toEqual([5n, ...Array<bigint>(BUCKETS - 1).fill(0n)]);
+  });
+
+  it("adjustPeg and pegAdjustments terminate cleanly when pegFactor cannot move or oraclePrice is zero", () => {
+    const base = reactorState(GOLD, "02".repeat(33));
+
+    // pegFactor < 100 with q < Q_LOWER: floor(50 * 101 / 100) == 50 (no change possible)
+    const lowPeg = { ...base, pegFactor: 50n };
+    expect(adjustPeg(lowPeg, MIN_FEE, GOLD.oraclePrice)).toBeUndefined();
+    expect(pegAdjustments(lowPeg, MIN_FEE, GOLD.oraclePrice)).toEqual([]);
+
+    // pegFactor == 0
+    const zeroPeg = { ...base, pegFactor: 0n };
+    expect(adjustPeg(zeroPeg, MIN_FEE, GOLD.oraclePrice)).toBeUndefined();
+    expect(pegAdjustments(zeroPeg, MIN_FEE, GOLD.oraclePrice)).toEqual([]);
+
+    // Upward adjustment would exceed signed 64-bit Long max
+    const maxLongPeg = { ...base, pegFactor: 2n ** 63n - 1n };
+    expect(adjustPeg(maxLongPeg, MIN_FEE, 1n)).toBeUndefined();
+    expect(pegAdjustments(maxLongPeg, MIN_FEE, 1n)).toEqual([]);
+
+    // Zero oracle price cannot reach healthy range
+    expect(pegAdjustments(base, MIN_FEE, 0n)).toEqual([]);
   });
 });

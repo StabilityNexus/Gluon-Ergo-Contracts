@@ -1,5 +1,5 @@
 import type { Amount, Box, EIP12UnsignedTransaction } from "@fleet-sdk/common";
-import { AddressType, ErgoAddress, Network, SAFE_MIN_BOX_VALUE } from "@fleet-sdk/core";
+import { AddressType, ErgoAddress, Network, RECOMMENDED_MIN_FEE_VALUE, SAFE_MIN_BOX_VALUE } from "@fleet-sdk/core";
 import {
   type ActionQuote,
   type AdjustPegQuote,
@@ -16,6 +16,7 @@ import { readReactor } from "./reactor.ts";
 import { oracleAge, oraclePrice, requireFreshOracle } from "./oracle.ts";
 import { selectInputs } from "./select.ts";
 import {
+  MIN_MINER_FEE,
   type TxContext,
   adjustPegTx,
   betaDecayMinusTx,
@@ -26,8 +27,11 @@ import {
 } from "./transactions.ts";
 import {
   ONE,
+  PHI_0,
+  PHI_1,
   Q_LOWER,
   Q_UPPER,
+  adjustPeg,
   betaDecayMinus,
   betaDecayPlus,
   crashCushion,
@@ -85,7 +89,13 @@ export class GluonClient {
       this.deployment = options.deployment;
     }
 
-    this.minerFee = options.minerFee ?? 1_100_000n;
+    this.minerFee = options.minerFee ?? RECOMMENDED_MIN_FEE_VALUE;
+    if (this.minerFee < MIN_MINER_FEE) {
+      throw new GluonError(
+        "AMOUNT_TOO_SMALL",
+        `minerFee must be at least ${MIN_MINER_FEE} nanoERG, got ${this.minerFee}`,
+      );
+    }
     this.node = new ErgoNode(options.nodeUrl, { fetch: options.fetch });
 
     if (options.uiFeeAddress) {
@@ -202,7 +212,7 @@ export class GluonClient {
     if (neutronsOut <= 0n || protonsOut <= 0n) {
       throw new GluonError("AMOUNT_TOO_SMALL", "fission amount is too small to release tokens");
     }
-    if (result.next.neutrons < 0n || result.next.protons < 0n) {
+    if (result.next.neutrons <= 0n || result.next.protons <= 0n) {
       throw new GluonError("AMOUNT_TOO_LARGE", "reactor cannot release that many tokens");
     }
 
@@ -298,6 +308,9 @@ export class GluonClient {
     if (protons <= 0n) {
       throw new GluonError("AMOUNT_TOO_SMALL", "proton amount must be greater than zero");
     }
+    if (protons > snap.protonSupply) {
+      throw new GluonError("AMOUNT_TOO_LARGE", "proton amount exceeds circulating supply");
+    }
 
     const result = betaDecayPlus(
       chain.state,
@@ -312,7 +325,7 @@ export class GluonClient {
     if (neutronsOut <= 0n) {
       throw new GluonError("AMOUNT_TOO_SMALL", "proton amount is too small to release neutrons");
     }
-    if (neutronsOut > chain.state.neutrons) {
+    if (neutronsOut >= chain.state.neutrons) {
       throw new GluonError("AMOUNT_TOO_LARGE", "reactor cannot release that many neutrons");
     }
 
@@ -368,6 +381,9 @@ export class GluonClient {
     if (neutrons <= 0n) {
       throw new GluonError("AMOUNT_TOO_SMALL", "neutron amount must be greater than zero");
     }
+    if (neutrons > snap.neutronSupply) {
+      throw new GluonError("AMOUNT_TOO_LARGE", "neutron amount exceeds circulating supply");
+    }
 
     const result = betaDecayMinus(
       chain.state,
@@ -382,7 +398,7 @@ export class GluonClient {
     if (protonsOut <= 0n) {
       throw new GluonError("AMOUNT_TOO_SMALL", "neutron amount is too small to release protons");
     }
-    if (protonsOut > chain.state.protons) {
+    if (protonsOut >= chain.state.protons) {
       throw new GluonError("AMOUNT_TOO_LARGE", "reactor cannot release that many protons");
     }
 
@@ -428,14 +444,61 @@ export class GluonClient {
   }
 
   maxBetaDecayPlus(chain: ChainState): bigint {
-    return this.findMaxQuote((amt) => this.quoteBetaDecayPlus(chain, amt), chain.state.totalProtons);
+    const upperBound = this.betaDecayUpperBound(chain, "plus");
+    return this.findMaxQuote((amt) => this.quoteBetaDecayPlus(chain, amt), upperBound);
   }
 
   maxBetaDecayMinus(chain: ChainState): bigint {
-    return this.findMaxQuote((amt) => this.quoteBetaDecayMinus(chain, amt), chain.state.totalNeutrons);
+    const upperBound = this.betaDecayUpperBound(chain, "minus");
+    return this.findMaxQuote((amt) => this.quoteBetaDecayMinus(chain, amt), upperBound);
   }
 
-  private findMaxQuote(quoteFn: (amount: bigint) => void, maxSupply: bigint): bigint {
+  /**
+   * Computes a monotonic search upper bound for beta decay in the given direction:
+   * min(circulatingSupply, peakAmount), where peakAmount is the input amount at which
+   * output tokens stop increasing with input size.
+   */
+  private betaDecayUpperBound(chain: ChainState, direction: "plus" | "minus"): bigint {
+    let price: bigint;
+    try {
+      requireFreshOracle(chain.oracle, chain.height);
+      price = oraclePrice(chain.oracle);
+    } catch {
+      return 0n;
+    }
+    if (price <= 0n || chain.state.value <= this.deployment.minFee) return 0n;
+
+    const snap = snapshot(chain.state, this.deployment.minFee, price);
+    const circulating = direction === "plus" ? snap.protonSupply : snap.neutronSupply;
+    if (!isHealthy(snap.q) || snap.reserve <= 0n || circulating <= 0n) return 0n;
+
+    const nDays = elapsedBuckets(chain.height + 1, chain.state.lastBucketBlock);
+    const existingPlus = shiftVolumes(chain.state.volumePlus, nDays, 0n).reduce((a, b) => a + b, 0n);
+    const existingMinus = shiftVolumes(chain.state.volumeMinus, nDays, 0n).reduce((a, b) => a + b, 0n);
+    const sameSide = direction === "plus" ? existingPlus : existingMinus;
+    const otherSide = direction === "plus" ? existingMinus : existingPlus;
+    const netExisting = sameSide - otherSide;
+
+    const maxFeeVolume = ((ONE - PHI_0) * snap.reserve + PHI_1 - 1n) / PHI_1;
+    const budget = maxFeeVolume - netExisting;
+    if (budget <= 0n) return 0n;
+
+    const zeroFeeWorth = otherSide > sameSide ? otherSide - sameSide : 0n;
+    const peakWorth = zeroFeeWorth > budget / 2n ? zeroFeeWorth : budget / 2n;
+
+    const unitPrice =
+      direction === "plus"
+        ? ((ONE - snap.qNorm) * snap.reserve) / snap.protonSupply
+        : (snap.qNorm * snap.reserve) / snap.neutronSupply;
+    if (unitPrice <= 0n) return circulating;
+
+    const peakAmount = ((peakWorth + 1n) * ONE - 1n) / unitPrice;
+    return peakAmount < circulating ? peakAmount : circulating;
+  }
+
+  private findMaxQuote(quoteFn: (amount: bigint) => void, maxAmount: bigint): bigint {
+    if (maxAmount <= 0n) return 0n;
+
     const tryQuote = (amount: bigint): boolean => {
       try {
         quoteFn(amount);
@@ -445,16 +508,18 @@ export class GluonClient {
       }
     };
 
+    if (tryQuote(maxAmount)) return maxAmount;
+
     let v = 0n;
     for (const testAmt of [10_000_000n, 1_000_000n, 100_000n, 10_000n, 1_000n, 805n, 403n, 100n, 10n, 1n]) {
-      if (tryQuote(testAmt)) {
+      if (testAmt < maxAmount && tryQuote(testAmt)) {
         v = testAmt;
         break;
       }
     }
     if (v === 0n) {
       let step = 1n;
-      while (step <= maxSupply) {
+      while (step < maxAmount) {
         if (tryQuote(step)) {
           v = step;
           break;
@@ -465,7 +530,7 @@ export class GluonClient {
     if (v === 0n) return 0n;
 
     let low = v;
-    let high = maxSupply;
+    let high = maxAmount - 1n;
     let best = v;
     while (low <= high) {
       const mid = (low + high) / 2n;
@@ -488,12 +553,15 @@ export class GluonClient {
       return { allowed: false, steps: 0 };
     }
 
+    const next = adjustPeg(chain.state, this.deployment.minFee, price);
+    if (!next) {
+      return { allowed: false, steps: 0 };
+    }
+
     const direction: "down" | "up" = snap.q > Q_UPPER ? "down" : "up";
     const steps = pegAdjustments(chain.state, this.deployment.minFee, price).length;
-    const nextPegFactor =
-      direction === "down" ? (chain.state.pegFactor * 99n) / 100n : (chain.state.pegFactor * 101n) / 100n;
 
-    return { allowed: true, direction, steps, nextPegFactor };
+    return { allowed: true, direction, steps, nextPegFactor: next.pegFactor };
   }
 
   buildFission(chain: ChainState, args: { erg: bigint } & Funding): EIP12UnsignedTransaction {
@@ -511,6 +579,7 @@ export class GluonClient {
       recipient: args.changeAddress,
       uiFeeKey: this.uiFeeKey,
       buyback: chain.buyback,
+      minerFee: this.minerFee,
     };
     return fissionTx(ctx, args.erg);
   }
@@ -519,9 +588,9 @@ export class GluonClient {
     validateChangeAddress(args.changeAddress);
     const quote = this.quoteFusion(chain, args.erg);
     const totalNeeded = SAFE_MIN_BOX_VALUE + quote.fees.total;
-    const neededErg = totalNeeded > args.erg ? totalNeeded - args.erg : 0n;
     const selectedBoxes = selectInputs(args.userBoxes, {
-      nanoErgs: neededErg,
+      nanoErgs: totalNeeded,
+      ergCredit: args.erg,
       tokens: [
         { tokenId: this.deployment.tokens.neutron.id, amount: quote.neutronsIn },
         { tokenId: this.deployment.tokens.proton.id, amount: quote.protonsIn },
@@ -537,6 +606,7 @@ export class GluonClient {
       recipient: args.changeAddress,
       uiFeeKey: this.uiFeeKey,
       buyback: chain.buyback,
+      minerFee: this.minerFee,
     };
     return fusionTx(ctx, args.erg);
   }
@@ -559,6 +629,7 @@ export class GluonClient {
       recipient: args.changeAddress,
       uiFeeKey: this.uiFeeKey,
       buyback: chain.buyback,
+      minerFee: this.minerFee,
     };
     return betaDecayPlusTx(ctx, args.protons);
   }
@@ -581,6 +652,7 @@ export class GluonClient {
       recipient: args.changeAddress,
       uiFeeKey: this.uiFeeKey,
       buyback: chain.buyback,
+      minerFee: this.minerFee,
     };
     return betaDecayMinusTx(ctx, args.neutrons);
   }
@@ -589,10 +661,14 @@ export class GluonClient {
     validateChangeAddress(args.changeAddress);
     const quote = this.quoteAdjustPeg(chain);
     if (!quote.allowed) {
-      throw new GluonError("REACTOR_HEALTHY", "the reactor is in its healthy range, so Adjust Peg is not allowed");
+      const snap = snapshot(chain.state, this.deployment.minFee, oraclePrice(chain.oracle));
+      if (isHealthy(snap.q)) {
+        throw new GluonError("REACTOR_HEALTHY", "the reactor is in its healthy range, so Adjust Peg is not allowed");
+      }
+      throw new GluonError("AMOUNT_TOO_SMALL", "peg factor cannot be adjusted further");
     }
 
-    const neededErg = this.minerFee + SAFE_MIN_BOX_VALUE;
+    const neededErg = this.minerFee;
     const selectedBoxes = selectInputs(args.userBoxes, { nanoErgs: neededErg });
 
     const ctx: TxContext = {
@@ -604,6 +680,7 @@ export class GluonClient {
       recipient: args.changeAddress,
       uiFeeKey: this.uiFeeKey,
       buyback: chain.buyback,
+      minerFee: this.minerFee,
     };
     return adjustPegTx(ctx);
   }
@@ -618,13 +695,19 @@ export class GluonClient {
       throw new GluonError("INVALID_ADDRESS", "the new treasury must differ from the current one");
     }
 
-    const currentTreasuryAddr = ErgoAddress.fromPublicKey(chain.state.treasury, Network.Mainnet).encode();
-    const neededErg = this.minerFee + SAFE_MIN_BOX_VALUE;
+    const currentTreasury = ErgoAddress.fromPublicKey(chain.state.treasury, Network.Mainnet);
+    const neededErg = this.minerFee;
     const selectedBoxes = selectInputs(
       args.userBoxes,
       { nanoErgs: neededErg },
-      { firstAddress: currentTreasuryAddr },
+      { firstAddress: currentTreasury.encode() },
     );
+    if (selectedBoxes[0]?.ergoTree !== currentTreasury.ergoTree) {
+      throw new GluonError(
+        "INSUFFICIENT_FUNDS",
+        `userBoxes must include at least one box belonging to the current treasury (${currentTreasury.encode()})`,
+      );
+    }
 
     const ctx: TxContext = {
       height: chain.height,
@@ -635,6 +718,7 @@ export class GluonClient {
       recipient: args.changeAddress,
       uiFeeKey: this.uiFeeKey,
       buyback: chain.buyback,
+      minerFee: this.minerFee,
     };
     return updateTreasuryTx(ctx, newTreasuryPk);
   }
