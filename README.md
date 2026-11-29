@@ -90,7 +90,7 @@ for the reactors.
 
 ```bash
 git clone https://github.com/StabilityNexus/Gluon-Ergo-Contracts.git
-cd Gluon-Ergo-Backend-Contracts
+cd Gluon-Ergo-Contracts
 ```
 
 #### 2. Install Dependencies
