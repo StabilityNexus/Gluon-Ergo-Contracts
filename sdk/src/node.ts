@@ -170,7 +170,8 @@ export class ErgoNode {
           }
         }
       }
-      if (page.length < MEMPOOL_PAGE_SIZE || spent.size === before) return spent;
+      if (page.length < MEMPOOL_PAGE_SIZE) return spent;
+      if (spent.size === before) return undefined;
       offset += page.length;
     }
     return undefined;

@@ -309,13 +309,14 @@ describe("Box lookup (findUniqueBox)", () => {
     expect(boxes.map((b) => b.boxId)).toEqual([liveBox.boxId]);
   });
 
-  it("stops mempool pagination cleanly when a server repeats a full page", async () => {
+  it("falls back to per-box mempool checks when a server repeats a full page", async () => {
     const spentBox = makeNodeBox("repeat_spent", TOKEN, REACTOR_TREE);
     const liveBox = makeNodeBox("repeat_live", TOKEN, REACTOR_TREE);
     const repeatingPage = Array.from({ length: 50 }, (_, i) => ({
-      inputs: [{ boxId: i === 0 ? spentBox.boxId : `other_${i}` }],
+      inputs: [{ boxId: `other_${i}` }],
     }));
-    let calls = 0;
+    let pageCalls = 0;
+    let fallbackCalls = 0;
 
     const node = new ErgoNode("http://fake-node:9053", {
       fetch: mockFetch((url) => {
@@ -326,8 +327,16 @@ describe("Box lookup (findUniqueBox)", () => {
           return new Response(stringifyJson([spentBox, liveBox]));
         }
         if (url.pathname === "/transactions/unconfirmed") {
-          calls++;
+          pageCalls++;
           return new Response(JSON.stringify(repeatingPage));
+        }
+        if (url.pathname === `/transactions/unconfirmed/inputs/byBoxId/${spentBox.boxId}`) {
+          fallbackCalls++;
+          return new Response(JSON.stringify({ boxId: spentBox.boxId }));
+        }
+        if (url.pathname === `/transactions/unconfirmed/inputs/byBoxId/${liveBox.boxId}`) {
+          fallbackCalls++;
+          return new Response("Not Found", { status: 404 });
         }
         return new Response("Not Found", { status: 404 });
       }),
@@ -335,6 +344,7 @@ describe("Box lookup (findUniqueBox)", () => {
 
     const boxes = await node.unspentByAddress("9f_caller");
     expect(boxes.map((b) => b.boxId)).toEqual([liveBox.boxId]);
-    expect(calls).toBe(2);
+    expect(pageCalls).toBe(2);
+    expect(fallbackCalls).toBe(2);
   });
 });
