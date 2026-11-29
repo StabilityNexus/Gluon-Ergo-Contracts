@@ -190,8 +190,9 @@ outputs follow `OUTPUTS(1)` in this order, and a fee of zero has no output:
    treasury (R5) and is added to R6.
 3. **UI fee**, 0.4 %, if the reactor input sets variable 0 to a key. It goes to that key.
 
-[`lib/transactions.ts`](lib/transactions.ts) builds all six transactions, and [`lib/math.ts`](lib/math.ts) mirrors the
-contract's integer arithmetic. Off-chain code such as the SDK must follow the same layouts and arithmetic.
+[`sdk/src/transactions.ts`](sdk/src/transactions.ts) builds all six transactions, and
+[`sdk/src/math.ts`](sdk/src/math.ts) mirrors the contract's integer arithmetic. Off-chain code such as the SDK must
+follow the same layouts and arithmetic.
 
 ### The Two Pegs
 
