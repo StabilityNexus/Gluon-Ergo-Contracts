@@ -115,10 +115,13 @@ describe("SDK Deployments (A2)", () => {
     }
   });
 
-  it("run on the real deployments/mainnet.json, the generator keeps none of its four records", () => {
+  it("run on the real deployments/mainnet.json, the generator keeps only the v3 deployments", () => {
     const rendered = renderSdkData();
-    expect(rendered).toContain("export default [];");
-    expect(DEPLOYMENTS.length).toBe(0);
+    expect(rendered).toContain('"name": "gluon-dollar-v3"');
+    expect(rendered).toContain('"name": "gluon-gold-v3"');
+    expect(DEPLOYMENTS.map((d) => d.name)).toEqual(["gluon-dollar-v3", "gluon-gold-v3"]);
+    expect(getDeployment("gluon-dollar-v3").name).toBe("gluon-dollar-v3");
+    expect(getDeployment("gluon-gold-v3").name).toBe("gluon-gold-v3");
   });
 
   it("getDeployment of an unknown name throws UNKNOWN_DEPLOYMENT", () => {
