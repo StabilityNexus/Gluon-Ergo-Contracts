@@ -10,33 +10,33 @@
   "oracle": {
     "description": "GoldPool: R4 = nanoERG per kg of gold. The initial peg factor of 0.001 converts it to a price per gram, so one neutron is pegged to one gram of gold.",
     "poolNft": "3c45f29a5165b030fdb5eaf5d81f8108f9d8f507b31487dd51f4ae08fe07cf4a",
-    "buybackNft": "TODO: the GoldPool's buyback NFT 119a068a0119670de8a5d2467da33df572903c64aaa7b6ea4c9668ef0cfe0325 was burned on 2026-06-30; set the NFT of a new buyback box here",
-    "buybackContractAddress": "TODO: set the address of the contract that guards the new buyback box here"
+    "buybackNft": "610735cbf197f9de67b3628129feaa5a52403286859d140be719467c0fb94328",
+    "buybackContractAddress": "WbjjSzXAVR1Jg3g2tTD7K9152t7He8P4F761v9KGT5g3MNE9UCALms5WwwDqvxZiaUb3yQeKXx418rDoiJZB1k5t7mFzEFjq1sd4UDMACMCoad4e3M9pZ5VWj6YD1uu7DPtbeE4yRN6JjjhvjLR3UKuo3TbEnC4wPwi5FMTXuQJGMMuDbrKD8n6fDXLxES2uYhHWU2KHpKcHEjUEZTUEAM69eMq4tNqNWucaKb45eTmDvbTqkrUDUfDXF2TBMtkk6hq8Pp6rKtbkpEhDWc6BqtprX2HZ3XeQw61vVTyN51vQRpGsdkcLZU1RMsamXWjUj2XDJYzdVegiJbGj4yxBaru9Kom5qGmZmibxoesPXC31abreoofp8t4945nbwtCkaPa4vMekQ5ELNpy1gX14SbhzxzRT2DTFYgGLB74WhfzGC2ygyDFsfPiyMW4YbDq8nvE4425bGPmjLLvPaykoukm3FxdRU4nPEFWP7ehGzxsJvAh2EBauKt9XickrR49pN7huRwohmGzdnAtdMgLncXXtgfKRKg1igNpAFzufKGYnuC542R2FCBWnmUGCtyoggU7xycR4jr4de5qXzonHZnLrhntdWYXRLxRxC5mhECktPMpe5ZnZR4GnctRE6TxGtXC4gBW6xhW2fJnzhNW8uZnsZUBkGx4UzUC6g9BmLJAMW4hpyE3P5GuagdtMEEH3LReQXCQ5juRbsAdAEaTvCB184YEYdNRATRUi4hCzMJWowfLNnoptKWjuD5APabHxR5gP6GL4hEUX45GjQZjGB2iQuJLt2HDnrz5cEkGU22eJ2HcJBR9mBAVYUnjGtcU4wYhjLrbbWMF1EXXhq3BeWK8BsT8SFKPiXshuP"
   },
-  "treasuryAddress": "TODO: single-signature address, to be provided",
+  "treasuryAddress": "9g6Ddv6yA5LKu5oCXDz2RCrV7GUwp7oMWYxAhF1Vfq1SvV3zixq",
   "bootstrap": {
-    "seedErg": "TODO: at most 10; the genesis tokens are burned, so the seed stays in the reserve for good",
+    "seedErg": "2",
     "initialFusionRatio": "0.6",
     "initialProtonPriceErg": "1",
     "initialPegFactor": "0.001",
-    "maxDevFeeErg": "10000000",
+    "maxDevFeeErg": "1000000000",
     "tokenEmission": "100000000"
   },
   "tokens": {
     "nft": {
-      "ticker": "TODO: short name shown by wallets; avoid the tickers of existing Gluon tokens",
-      "name": "TODO",
-      "description": "TODO"
+      "ticker": "GluonGoldNFTv3",
+      "name": "Gluon Gold v3 Reactor NFT",
+      "description": "Unique NFT representing the Gluon Gold v3 reactor and its on-chain state."
     },
     "neutron": {
-      "ticker": "TODO: short name shown by wallets; avoid the tickers of existing Gluon tokens",
-      "name": "TODO",
-      "description": "TODO"
+      "ticker": "GOLD3",
+      "name": "Gluon Gold",
+      "description": "Stablecoin targeting 1 gram of gold, backed by ERG."
     },
     "proton": {
-      "ticker": "TODO: short name shown by wallets; avoid the tickers of existing Gluon tokens",
-      "name": "TODO",
-      "description": "TODO"
+      "ticker": "GRS",
+      "name": "Gold Reserve Surplus",
+      "description": "Token for leveraged volatility and yield, tokenizing the reserve surplus of Gluon Gold."
     }
   }
 }

@@ -17,7 +17,6 @@ import {
 const gold = readDeployment(new URL("../config/gold.json", import.meta.url));
 const dollar = readDeployment(new URL("../config/dollar.json", import.meta.url));
 const dortBuyback = JSON.parse(readFileSync(new URL("fixtures/dort-buyback-box.json", import.meta.url), "utf8"));
-const tokenTodos = ["nft", "neutron", "proton"].flatMap((t) => [`tokens.${t}.ticker`, `tokens.${t}.name`, `tokens.${t}.description`]);
 
 const MAINNET_P2PK = "9huM5LVa7b8uAUGgzDGDCHUdRe4L1j4SQ6kHXC1JVVbL1RSNCmd";
 const TESTNET_P2PK = "3WyCSytuGL8xYFprU4jgDpBLK6NHdejaPwQG8Qex66dMMiT6xfra";
@@ -28,15 +27,9 @@ describe("Shipped deployment configs", () => {
     expect(validateDeployment(dollar)).toEqual([]);
   });
 
-  it("leave open exactly the values still to be decided", () => {
-    expect(todoFields(gold)).toEqual([
-      "oracle.buybackNft",
-      "oracle.buybackContractAddress",
-      "treasuryAddress",
-      "bootstrap.seedErg",
-      ...tokenTodos,
-    ]);
-    expect(todoFields(dollar)).toEqual(["treasuryAddress", "bootstrap.seedErg", ...tokenTodos]);
+  it("have no remaining TODO fields", () => {
+    expect(todoFields(gold)).toEqual([]);
+    expect(todoFields(dollar)).toEqual([]);
   });
 
   it("peg Gold to one gram (peg factor 0.001 on a per-kg oracle) and Dollar to one USD", () => {
@@ -51,12 +44,17 @@ describe("Shipped deployment configs", () => {
     expect(compileGluon(constants).toHex().slice(0, 2)).toBe("10");
   });
 
-  it("refuse to compile Gold until its oracle buyback is decided (D10)", () => {
-    expect(() => contractConstants(gold)).toThrow(/oracle\.buybackNft, oracle\.buybackContractAddress/);
+  it("refuse to compile when an oracle buyback field is TODO (D10)", () => {
+    const incomplete = structuredClone(gold);
+    incomplete.oracle.buybackNft = "TODO";
+    incomplete.oracle.buybackContractAddress = "TODO";
+    expect(() => contractConstants(incomplete)).toThrow(/oracle\.buybackNft, oracle\.buybackContractAddress/);
   });
 
   it("refuse to bootstrap while the seed is TODO", () => {
-    expect(() => bootstrapParameters(dollar)).toThrow(/bootstrap\.seedErg/);
+    const incomplete = structuredClone(dollar);
+    incomplete.bootstrap.seedErg = "TODO";
+    expect(() => bootstrapParameters(incomplete)).toThrow(/bootstrap\.seedErg/);
   });
 
   it("have a usable mainnet node", () => {
