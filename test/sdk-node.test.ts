@@ -223,4 +223,128 @@ describe("Box lookup (findUniqueBox)", () => {
       message: `no unspent reactor box holds token ${TOKEN} first`,
     });
   });
+
+  it("paginates /transactions/unconfirmed to exclude chained mempool inputs while keeping dataInputs", async () => {
+    const parentBox = makeNodeBox("unconfirmed_parent", TOKEN, REACTOR_TREE);
+    const childBox = makeNodeBox("unconfirmed_child", TOKEN, REACTOR_TREE);
+    const unconfirmedTxs = [
+      ...Array.from({ length: 50 }, (_, i) => ({
+        inputs: [{ boxId: `unrelated_${i}` }],
+        dataInputs: [{ boxId: childBox.boxId }],
+      })),
+      {
+        inputs: [{ boxId: parentBox.boxId }],
+        dataInputs: [{ boxId: childBox.boxId }],
+      },
+    ];
+
+    const node = new ErgoNode("http://fake-node:9053", {
+      fetch: mockFetch((url) => {
+        if (url.pathname.includes("/blockchain/box/unspent/byTokenId/")) {
+          return new Response(stringifyJson([parentBox, childBox]));
+        }
+        if (url.pathname === "/utxo/withPool/byIds") {
+          return new Response(stringifyJson([parentBox, childBox]));
+        }
+        if (url.pathname === "/transactions/unconfirmed") {
+          const offset = Number(url.searchParams.get("offset") ?? "0");
+          const limit = Number(url.searchParams.get("limit") ?? "50");
+          return new Response(JSON.stringify(unconfirmedTxs.slice(offset, offset + limit)));
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    });
+
+    const box = await findUniqueBox(node, TOKEN, "reactor", REACTOR_TREE);
+    expect(box.boxId).toBe(childBox.boxId);
+  });
+
+  it("unspentByAddress excludes boxes spent in the mempool via /transactions/unconfirmed", async () => {
+    const spentBox = makeNodeBox("addr_box_spent", TOKEN, REACTOR_TREE);
+    const liveBox = makeNodeBox("addr_box_live", TOKEN, REACTOR_TREE);
+
+    const node = new ErgoNode("http://fake-node:9053", {
+      fetch: mockFetch((url) => {
+        if (url.pathname === "/blockchain/box/unspent/byAddress") {
+          return new Response(stringifyJson([spentBox, liveBox]));
+        }
+        if (url.pathname === "/utxo/withPool/byIds") {
+          return new Response(stringifyJson([spentBox, liveBox]));
+        }
+        if (url.pathname === "/transactions/unconfirmed") {
+          return new Response(
+            JSON.stringify([
+              { inputs: [{ boxId: spentBox.boxId }], dataInputs: [{ boxId: liveBox.boxId }] },
+            ]),
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    });
+
+    const boxes = await node.unspentByAddress("9f_caller");
+    expect(boxes.map((b) => b.boxId)).toEqual([liveBox.boxId]);
+  });
+
+  it("unspentByAddress falls back to per-box mempool check when /transactions/unconfirmed returns 404", async () => {
+    const spentBox = makeNodeBox("addr_box_spent", TOKEN, REACTOR_TREE);
+    const liveBox = makeNodeBox("addr_box_live", TOKEN, REACTOR_TREE);
+
+    const node = new ErgoNode("http://fake-node:9053", {
+      fetch: mockFetch((url) => {
+        if (url.pathname === "/blockchain/box/unspent/byAddress") {
+          return new Response(stringifyJson([spentBox, liveBox]));
+        }
+        if (url.pathname === "/utxo/withPool/byIds") {
+          return new Response(stringifyJson([spentBox, liveBox]));
+        }
+        if (url.pathname === `/transactions/unconfirmed/inputs/byBoxId/${spentBox.boxId}`) {
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    });
+
+    const boxes = await node.unspentByAddress("9f_caller");
+    expect(boxes.map((b) => b.boxId)).toEqual([liveBox.boxId]);
+  });
+
+  it("falls back to per-box mempool checks when a server repeats a full page", async () => {
+    const spentBox = makeNodeBox("repeat_spent", TOKEN, REACTOR_TREE);
+    const liveBox = makeNodeBox("repeat_live", TOKEN, REACTOR_TREE);
+    const repeatingPage = Array.from({ length: 50 }, (_, i) => ({
+      inputs: [{ boxId: `other_${i}` }],
+    }));
+    let pageCalls = 0;
+    let fallbackCalls = 0;
+
+    const node = new ErgoNode("http://fake-node:9053", {
+      fetch: mockFetch((url) => {
+        if (url.pathname === "/blockchain/box/unspent/byAddress") {
+          return new Response(stringifyJson([spentBox, liveBox]));
+        }
+        if (url.pathname === "/utxo/withPool/byIds") {
+          return new Response(stringifyJson([spentBox, liveBox]));
+        }
+        if (url.pathname === "/transactions/unconfirmed") {
+          pageCalls++;
+          return new Response(JSON.stringify(repeatingPage));
+        }
+        if (url.pathname === `/transactions/unconfirmed/inputs/byBoxId/${spentBox.boxId}`) {
+          fallbackCalls++;
+          return new Response(JSON.stringify({ boxId: spentBox.boxId }));
+        }
+        if (url.pathname === `/transactions/unconfirmed/inputs/byBoxId/${liveBox.boxId}`) {
+          fallbackCalls++;
+          return new Response("Not Found", { status: 404 });
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    });
+
+    const boxes = await node.unspentByAddress("9f_caller");
+    expect(boxes.map((b) => b.boxId)).toEqual([liveBox.boxId]);
+    expect(pageCalls).toBe(2);
+    expect(fallbackCalls).toBe(2);
+  });
 });

@@ -3,7 +3,7 @@
 // current treasury's, and it pays the miner fee. Without --submit, the node only checks the transaction.
 // Usage: node scripts/update-treasury.ts <config file> <new treasury address> [--submit]
 import { parseArgs } from "node:util";
-import { AddressType, ErgoAddress, Network, RECOMMENDED_MIN_FEE_VALUE, SAFE_MIN_BOX_VALUE } from "@fleet-sdk/core";
+import { AddressType, ErgoAddress, Network, RECOMMENDED_MIN_FEE_VALUE } from "@fleet-sdk/core";
 import { publicKeyOf } from "../lib/bootstrap.ts";
 import { addressOf, checkOrSubmit, loadEnvironment, nodeFor, run } from "../lib/cli.ts";
 import { addressProblem, readDeployment } from "../lib/config.ts";
@@ -40,7 +40,7 @@ run(async () => {
 
   const inputs = selectInputs(
     await node.unspentByAddress(signer),
-    { nanoErgs: RECOMMENDED_MIN_FEE_VALUE + SAFE_MIN_BOX_VALUE },
+    { nanoErgs: RECOMMENDED_MIN_FEE_VALUE },
     { firstAddress: current },
   );
   const tx = updateTreasuryTx(

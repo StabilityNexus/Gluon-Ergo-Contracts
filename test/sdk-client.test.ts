@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ErgoAddress, Network, SAFE_MIN_BOX_VALUE } from "@fleet-sdk/core";
+import { ErgoAddress, FEE_CONTRACT, Network, SAFE_MIN_BOX_VALUE } from "@fleet-sdk/core";
 import { GluonClient } from "../sdk/src/client.ts";
 import type { ChainState, GluonDeployment } from "../sdk/src/types.ts";
 import { GluonError } from "../sdk/src/errors.ts";
 import { deploymentFromRecord } from "../sdk/src/deployments/index.ts";
 import { oraclePrice, readReactor } from "../sdk/src/reactor.ts";
-import { ONE, adjustedPrice, genesisSupplies } from "../sdk/src/math.ts";
+import { ONE, Q_UPPER, adjustedPrice, betaDecayMinus, betaDecayPlus, fission, genesisSupplies } from "../sdk/src/math.ts";
 import {
   BUYBACK_TREE,
   DOLLAR,
@@ -524,6 +524,281 @@ describe("GluonClient: snapshot and max quotes", () => {
     const changeOutputs = tx.outputs.filter((o, idx) => idx > 1 && o.ergoTree === w.user.ergoTree);
     for (const change of changeOutputs) {
       expect(BigInt(change.value)).toBeGreaterThanOrEqual(SAFE_MIN_BOX_VALUE);
+    }
+  });
+
+  it("honors configured minerFee across builds and rejects fees below 1_000_000 nanoERG", () => {
+    expect(
+      () => new GluonClient({ deployment, nodeUrl: "http://fake", minerFee: 999_999n }),
+    ).toThrowError(expect.objectContaining({ code: "AMOUNT_TOO_SMALL" }));
+
+    // 1. Minimum fee (1_000_000n) with exact ERG funding (zero change)
+    {
+      const w = setup(profile);
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake", minerFee: 1_000_000n });
+      const erg = 10_000_000n;
+      const quote = client.quoteFission(chain, erg);
+      const payer = w.chain.newParty("payer_min_fee");
+      payer.addBalance({ nanoergs: erg + SAFE_MIN_BOX_VALUE + quote.fees.total });
+
+      const tx = client.buildFission(chain, {
+        erg,
+        userBoxes: payer.utxos.toArray(),
+        changeAddress: payer.address.encode(),
+      });
+      const feeOutput = tx.outputs.find((o) => o.ergoTree === FEE_CONTRACT);
+      expect(BigInt(feeOutput!.value)).toBe(1_000_000n);
+      expect(tx.outputs.filter((o) => o.ergoTree === payer.ergoTree)).toHaveLength(1);
+      expectAccepted(w, tx, [payer]);
+    }
+
+    // 2. Slightly higher fee (1_110_000n) with exact ERG funding leaves no sub-minimum change output
+    {
+      const w = setup(profile);
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake", minerFee: 1_110_000n });
+      const erg = 10_000_000n;
+      const quote = client.quoteFission(chain, erg);
+      const payer = w.chain.newParty("payer_exact_custom_fee");
+      payer.addBalance({ nanoergs: erg + SAFE_MIN_BOX_VALUE + quote.fees.total });
+
+      const tx = client.buildFission(chain, {
+        erg,
+        userBoxes: payer.utxos.toArray(),
+        changeAddress: payer.address.encode(),
+      });
+      const feeOutput = tx.outputs.find((o) => o.ergoTree === FEE_CONTRACT);
+      expect(BigInt(feeOutput!.value)).toBe(1_110_000n);
+      expect(tx.outputs.filter((o) => o.ergoTree === payer.ergoTree)).toHaveLength(1);
+      expectAccepted(w, tx, [payer]);
+    }
+
+    // 3. Priority fee (2_000_000n) pays the full configured fee
+    {
+      const w = setup(profile);
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake", minerFee: 2_000_000n });
+      const tx = client.buildFission(chain, {
+        erg: 10_000_000n,
+        userBoxes: w.user.utxos.toArray(),
+        changeAddress: w.user.address.encode(),
+      });
+      const feeOutput = tx.outputs.find((o) => o.ergoTree === FEE_CONTRACT);
+      expect(BigInt(feeOutput!.value)).toBe(2_000_000n);
+      expectAccepted(w, tx, [w.user]);
+    }
+  });
+
+  it("caps maxBetaDecayPlus and maxBetaDecayMinus by circulating supply and peak output", () => {
+    // 1. Default q = 0.60: capped by circulating supply
+    {
+      const w = setup(profile);
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+      const circulatingProtons = chain.state.totalProtons - chain.state.protons;
+      const circulatingNeutrons = chain.state.totalNeutrons - chain.state.neutrons;
+
+      expect(client.maxBetaDecayPlus(chain)).toBeLessThanOrEqual(circulatingProtons);
+      expect(client.maxBetaDecayMinus(chain)).toBeLessThanOrEqual(circulatingNeutrons);
+      expect(() => client.quoteBetaDecayPlus(chain, circulatingProtons + 1n)).toThrowError(
+        expect.objectContaining({ code: "AMOUNT_TOO_LARGE" }),
+      );
+      expect(() => client.quoteBetaDecayMinus(chain, circulatingNeutrons + 1n)).toThrowError(
+        expect.objectContaining({ code: "AMOUNT_TOO_LARGE" }),
+      );
+    }
+
+    // 2. Near upper health bound (q = 0.90): stops at the health boundary inside circulating supply
+    {
+      const w = setup(profile, { q: (90n * ONE) / 100n });
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+      const circulatingProtons = chain.state.totalProtons - chain.state.protons;
+
+      const maxPlus = client.maxBetaDecayPlus(chain);
+      expect(maxPlus).toBeGreaterThan(0n);
+      expect(maxPlus).toBeLessThan(circulatingProtons);
+      const maxQuote = client.quoteBetaDecayPlus(chain, maxPlus);
+      expect(maxQuote.qAfter).toBeLessThanOrEqual(Q_UPPER);
+      expect(() => client.quoteBetaDecayPlus(chain, maxPlus + 1n)).toThrowError(
+        expect.objectContaining({ code: "WOULD_LEAVE_HEALTHY_RANGE" }),
+      );
+    }
+
+    // 3. Elevated prior same-side volume: stops at the maximum-output peak rather than the decreasing tail
+    {
+      const w = setup(profile, {
+        state: (s) => ({
+          volumePlus: s.volumePlus.map((_, i) => (i === 0 ? 500n * ONE : 0n)),
+        }),
+      });
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+      const circulatingProtons = chain.state.totalProtons - chain.state.protons;
+
+      const maxPlus = client.maxBetaDecayPlus(chain);
+      expect(maxPlus).toBeGreaterThan(0n);
+      expect(maxPlus).toBeLessThan(circulatingProtons);
+      expect(client.quoteBetaDecayPlus(chain, maxPlus).neutronsOut).toBeGreaterThan(
+        client.quoteBetaDecayPlus(chain, 390_000_000_000n).neutronsOut,
+      );
+    }
+  });
+
+  it("handles ERG selection accurately in buildFusion, buildAdjustPeg, and buildUpdateTreasury", () => {
+    // 1. buildFusion succeeds with a single low-ERG token UTXO because released ERG covers fees and change
+    {
+      const w = setup(profile);
+      const chain = chainStateFor(w);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+      const erg = 10n * ONE;
+      const quote = client.quoteFusion(chain, erg);
+
+      const holder = w.chain.newParty("low_erg_fusion_holder");
+      holder.addBalance({
+        nanoergs: 500_000n,
+        tokens: [
+          { tokenId: deployment.tokens.neutron.id, amount: quote.neutronsIn },
+          { tokenId: deployment.tokens.proton.id, amount: quote.protonsIn },
+        ],
+      });
+
+      const tx = client.buildFusion(chain, {
+        erg,
+        userBoxes: holder.utxos.toArray(),
+        changeAddress: holder.address.encode(),
+      });
+      expectAccepted(w, tx, [holder]);
+    }
+
+    // 2. buildAdjustPeg succeeds with an exact miner-fee UTXO and with two 1_200_000n UTXOs
+    {
+      const wExact = setup(profile, { q: (120n * ONE) / 100n });
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+      const exactCaller = wExact.chain.newParty("adjust_peg_exact");
+      exactCaller.addBalance({ nanoergs: 1_100_000n });
+
+      const txExact = client.buildAdjustPeg(chainStateFor(wExact), {
+        userBoxes: exactCaller.utxos.toArray(),
+        changeAddress: exactCaller.address.encode(),
+      });
+      expectAccepted(wExact, txExact, [exactCaller]);
+
+      const wSplit = setup(profile, { q: (120n * ONE) / 100n });
+      const splitCaller = wSplit.chain.newParty("adjust_peg_split");
+      splitCaller.addBalance({ nanoergs: 1_200_000n });
+      splitCaller.addBalance({ nanoergs: 1_200_000n });
+
+      const txSplit = client.buildAdjustPeg(chainStateFor(wSplit), {
+        userBoxes: splitCaller.utxos.toArray(),
+        changeAddress: splitCaller.address.encode(),
+      });
+      expectAccepted(wSplit, txSplit, [splitCaller]);
+    }
+
+    // 3. buildUpdateTreasury succeeds with an exact miner-fee treasury box and throws GluonError when treasury UTXO is absent
+    {
+      const w = setup(profile);
+      const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+      const chain = chainStateFor(w);
+
+      expect(() =>
+        client.buildUpdateTreasury(chain, {
+          newTreasuryAddress: w.ui.address.encode(),
+          userBoxes: w.user.utxos.toArray(),
+          changeAddress: w.user.address.encode(),
+        }),
+      ).toThrowError(expect.objectContaining({ code: "INSUFFICIENT_FUNDS" }));
+
+      w.treasury.addBalance({ nanoergs: 1_100_000n });
+      const exactTreasuryBox = w.treasury.utxos.toArray().find((b) => BigInt(b.value) === 1_100_000n)!;
+      const tx = client.buildUpdateTreasury(chain, {
+        newTreasuryAddress: w.ui.address.encode(),
+        userBoxes: [exactTreasuryBox],
+        changeAddress: w.treasury.address.encode(),
+      });
+      expectAccepted(w, tx, [w.treasury]);
+    }
+  });
+
+  it("rejects quotes that would reduce a reactor token balance to zero", () => {
+    const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+
+    // Fission depleting reactor neutrons to exact 0n
+    {
+      const w = setup(profile, {
+        state: (s) => {
+          const out = s.neutrons - fission(s, MIN_FEE, 10_000_000n).next.neutrons;
+          const circulating = s.totalNeutrons - s.neutrons;
+          return { neutrons: out, totalNeutrons: circulating + out };
+        },
+      });
+      expect(() => client.quoteFission(chainStateFor(w), 10_000_000n)).toThrowError(
+        expect.objectContaining({ code: "AMOUNT_TOO_LARGE" }),
+      );
+    }
+
+    // Beta decay + depleting reactor neutrons to exact 0n
+    {
+      const w = setup(profile, {
+        state: (s) => {
+          const out = s.neutrons - betaDecayPlus(s, MIN_FEE, profile.oraclePrice, 10_000_000n, HEIGHT + 1).next.neutrons;
+          const circulating = s.totalNeutrons - s.neutrons;
+          return { neutrons: out, totalNeutrons: circulating + out };
+        },
+      });
+      expect(() => client.quoteBetaDecayPlus(chainStateFor(w), 10_000_000n)).toThrowError(
+        expect.objectContaining({ code: "AMOUNT_TOO_LARGE" }),
+      );
+    }
+
+    // Beta decay − depleting reactor protons to exact 0n
+    {
+      const w = setup(profile, {
+        state: (s) => {
+          const out = s.protons - betaDecayMinus(s, MIN_FEE, profile.oraclePrice, 10_000_000n, HEIGHT + 1).next.protons;
+          const circulating = s.totalProtons - s.protons;
+          return { protons: out, totalProtons: circulating + out };
+        },
+      });
+      expect(() => client.quoteBetaDecayMinus(chainStateFor(w), 10_000_000n)).toThrowError(
+        expect.objectContaining({ code: "AMOUNT_TOO_LARGE" }),
+      );
+    }
+  });
+
+  it("handles low pegFactor, zero oracle price, and historical heights in snapshot and quoteAdjustPeg without throwing", () => {
+    const client = new GluonClient({ deployment, nodeUrl: "http://fake" });
+
+    // pegFactor < 100 with q < Q_LOWER
+    {
+      const w = setup(profile, { state: () => ({ pegFactor: 50n }) });
+      const chain = chainStateFor(w);
+      const snap = client.snapshot(chain);
+      expect(snap.healthy).toBe(false);
+      expect(snap.adjustPeg).toEqual({ direction: "up", steps: 0 });
+      expect(client.quoteAdjustPeg(chain)).toEqual({ allowed: false, steps: 0 });
+    }
+
+    // Zero oracle price
+    {
+      const w = setup(profile, { oraclePrice: 0n });
+      const chain = chainStateFor(w);
+      const snap = client.snapshot(chain);
+      expect(snap.healthy).toBe(false);
+      expect(snap.adjustPeg).toEqual({ direction: "up", steps: 0 });
+      expect(client.quoteAdjustPeg(chain).steps).toBe(0);
+    }
+
+    // Height earlier than lastBucketBlock (historical analytics)
+    {
+      const w = setup(profile);
+      const chain = chainStateFor(w);
+      const historical: ChainState = { ...chain, height: Number(chain.state.lastBucketBlock) - 1000 };
+      const snap = client.snapshot(historical);
+      expect(snap.volumes.plus).toHaveLength(14);
+      expect(snap.volumes.minus).toHaveLength(14);
     }
   });
 });

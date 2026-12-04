@@ -9,6 +9,8 @@ export interface TargetToken {
 
 export interface SelectionTarget {
   nanoErgs: bigint;
+  /** ERG contributed by non-user inputs (such as ERG released by the reactor during fusion). */
+  ergCredit?: bigint;
   tokens?: TargetToken[];
 }
 
@@ -97,9 +99,10 @@ export function selectInputs<T extends Amount = bigint>(
   }
 
   // 2. Cover ERG requirement
+  const ergCredit = target.ergCredit ?? 0n;
   let accumulatedErg = selectedBoxes.reduce((acc, b) => acc + BigInt(b.value), 0n);
 
-  if (accumulatedErg < target.nanoErgs) {
+  if (accumulatedErg + ergCredit < target.nanoErgs) {
     const ergCandidates = userBoxes
       .filter((b) => !selectedBoxIds.has(b.boxId))
       .sort((a, b) => {
@@ -114,15 +117,16 @@ export function selectInputs<T extends Amount = bigint>(
       });
 
     for (const b of ergCandidates) {
-      if (accumulatedErg >= target.nanoErgs) break;
+      if (accumulatedErg + ergCredit >= target.nanoErgs) break;
       addBox(b);
       accumulatedErg += BigInt(b.value);
     }
 
-    if (accumulatedErg < target.nanoErgs) {
+    if (accumulatedErg + ergCredit < target.nanoErgs) {
+      const needed = target.nanoErgs - ergCredit;
       throw new GluonError(
         "INSUFFICIENT_FUNDS",
-        `insufficient funds for ERG: needed ${target.nanoErgs}, available ${accumulatedErg}`,
+        `insufficient funds for ERG: needed ${needed}, available ${accumulatedErg}`,
       );
     }
   }
@@ -143,7 +147,7 @@ export function selectInputs<T extends Amount = bigint>(
     return false;
   };
 
-  let changeErg = accumulatedErg - target.nanoErgs;
+  let changeErg = accumulatedErg + ergCredit - target.nanoErgs;
   const tokenChange = hasTokenChange();
 
   if (changeErg > 0n || tokenChange) {
@@ -165,7 +169,7 @@ export function selectInputs<T extends Amount = bigint>(
         if (changeErg >= SAFE_MIN_BOX_VALUE) break;
         addBox(b);
         accumulatedErg += BigInt(b.value);
-        changeErg = accumulatedErg - target.nanoErgs;
+        changeErg = accumulatedErg + ergCredit - target.nanoErgs;
       }
 
       if (changeErg < SAFE_MIN_BOX_VALUE) {

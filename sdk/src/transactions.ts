@@ -9,6 +9,7 @@ import {
   TransactionBuilder,
 } from "@fleet-sdk/core";
 import { SByte, SColl, SGroupElement, SInt, SSigmaProp } from "@fleet-sdk/serializer";
+import { GluonError } from "./errors.ts";
 import {
   type ActionResult,
   type Fees,
@@ -20,6 +21,9 @@ import {
   fusion,
 } from "./math.ts";
 import { type ReactorTokens, oraclePrice, p2pkTree, reactorAssets, reactorRegisters, readReactor } from "./reactor.ts";
+
+/** Minimum miner fee accepted by Ergo nodes (0.001 ERG). */
+export const MIN_MINER_FEE = 1_000_000n;
 
 /** What every transaction on a reactor needs besides the parameters of the action itself. */
 export interface TxContext {
@@ -39,6 +43,8 @@ export interface TxContext {
   uiFeeKey?: string;
   /** The oracle buyback box. A beta decay that owes an oracle fee spends it as its last input. */
   buyback?: Box<Amount>;
+  /** Miner fee in nanoERG. Defaults to Fleet's RECOMMENDED_MIN_FEE_VALUE (1_100_000n). */
+  minerFee?: bigint;
 }
 
 // Oracle-core v2 buyback contracts (such as the USD oracle's DORT buyback) let anyone top them up: the
@@ -155,6 +161,10 @@ function buybackInput(ctx: TxContext): ErgoUnsignedInput {
 }
 
 function assemble(ctx: TxContext, outputs: OutputBuilder[], lastInput?: ErgoUnsignedInput): EIP12UnsignedTransaction {
+  const minerFee = ctx.minerFee ?? RECOMMENDED_MIN_FEE_VALUE;
+  if (minerFee < MIN_MINER_FEE) {
+    throw new GluonError("AMOUNT_TOO_SMALL", `minerFee must be at least ${MIN_MINER_FEE} nanoERG, got ${minerFee}`);
+  }
   const reactor = new ErgoUnsignedInput(ctx.reactor);
   if (ctx.uiFeeKey) reactor.setContextExtension({ 0: SSigmaProp(SGroupElement(ctx.uiFeeKey)).toHex() });
   let builder = new TransactionBuilder(ctx.height)
@@ -165,7 +175,7 @@ function assemble(ctx: TxContext, outputs: OutputBuilder[], lastInput?: ErgoUnsi
     .withDataFrom([ctx.oracle])
     .to(outputs)
     .sendChangeTo(ctx.recipient)
-    .payFee(RECOMMENDED_MIN_FEE_VALUE)
+    .payFee(minerFee)
     .build()
     .toEIP12Object();
   // The contract relies on input positions; make sure the builder kept them.
