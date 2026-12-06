@@ -25,7 +25,13 @@ Peer dependencies: none. The SDK bundles and exports everything needed to read r
 
 ## Choosing a Deployment
 
-Deployments are identified by name:
+Deployments are identified by name. The published **2.0.1** package predates the
+v3 mainnet deployments, so it exports an empty `DEPLOYMENTS` array. On that
+version, pass a verified deployment record to `deploymentFromRecord()` and use
+the result as the client's `deployment` option. A build from the current source
+includes the recorded `gluon-dollar-v3` and `gluon-gold-v3` deployments.
+
+For a package with bundled records:
 
 ```ts
 import { DEPLOYMENTS, getDeployment, type GluonDeployment } from "@stability-nexus/gluon-ergo-sdk";
