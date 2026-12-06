@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import deploymentRecords from "../sdk/src/deployments/data.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const sdk = join(root, "sdk");
@@ -26,11 +27,18 @@ const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "-
 for (const file of packed[0].files.map((entry) => entry.path)) if (!["package.json", "README.md", "LICENSE", "CHANGELOG.md"].includes(file) && !file.startsWith("dist/")) fail(`unexpected packed file ${file}`);
 const temp = mkdtempSync(join(tmpdir(), "gluon-sdk-"));
 try {
-  const tarball = JSON.parse(execFileSync("npm", ["pack", "--json", "-w", "@stability-nexus/gluon-ergo-sdk"], { cwd: root, encoding: "utf8" })) as [{ filename: string }];
-  const archive = join(root, tarball[0].filename);
+  const tarball = JSON.parse(execFileSync("npm", ["pack", "--json", "--pack-destination", temp, "-w", "@stability-nexus/gluon-ergo-sdk"], { cwd: root, encoding: "utf8" })) as [{ filename: string }];
+  const archive = join(temp, tarball[0].filename);
   execFileSync("npm", ["install", "--ignore-scripts", archive], { cwd: temp, stdio: "inherit" });
-  execFileSync("node", ["--input-type=module", "-e", 'import("@stability-nexus/gluon-ergo-sdk")'], { cwd: temp, stdio: "inherit" });
+  const expectedDeploymentNames = deploymentRecords.map(({ name }) => name);
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { DEPLOYMENTS, getDeployment } from "@stability-nexus/gluon-ergo-sdk";
+
+    const expected = JSON.parse(process.argv[1]);
+    assert.deepEqual(DEPLOYMENTS.map(({ name }) => name), expected, "Packed SDK deployment catalog differs from the source catalog");
+    for (const name of expected) assert.equal(getDeployment(name).name, name);
+  `, JSON.stringify(expectedDeploymentNames)], { cwd: temp, stdio: "inherit" });
   writeFileSync(join(temp, "sdk-types.ts"), `import { math, readReactor } from "@stability-nexus/gluon-ergo-sdk"; void math; void readReactor;`);
   execFileSync(process.execPath, [join(root, "node_modules", "typescript", "bin", "tsc"), "--noEmit", "--module", "NodeNext", "--moduleResolution", "NodeNext", "--skipLibCheck", "false", "--target", "ES2022", "sdk-types.ts"], { cwd: temp, stdio: "inherit" });
-  rmSync(archive, { force: true });
 } finally { rmSync(temp, { recursive: true, force: true }); }
