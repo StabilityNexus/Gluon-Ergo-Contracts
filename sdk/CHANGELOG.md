@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 (2026-12-08)
+
+- Publish under the `latest` npm dist-tag, so that `npm install @stability-nexus/gluon-ergo-sdk` installs this version. Earlier releases were published under `next`.
+- No API or behavior changes.
+
 ## 2.1.0 (2026-12-08)
 
 - Added the mainnet deployments of the v3 Gluon Dollar (`gluon-dollar-v3`) and Gluon Gold (`gluon-gold-v3`) reactors to the bundled deployment data. Previously the list was empty.
