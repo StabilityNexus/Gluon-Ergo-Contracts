@@ -65,7 +65,7 @@ export class ErgoNode {
 
   constructor(url: string, options?: ErgoNodeOptions) {
     this.url = url;
-    this.fetch = options?.fetch ?? globalThis.fetch;
+    this.fetch = options?.fetch ?? globalThis.fetch.bind(globalThis);
     this.timeoutMs = options?.timeoutMs ?? 25_000;
   }
 

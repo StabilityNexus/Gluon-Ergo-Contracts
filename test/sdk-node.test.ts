@@ -79,6 +79,23 @@ describe("ErgoNode & JSON-bigint", () => {
       message: expect.stringContaining("failed to parse response"),
     });
   });
+
+  it("binds globalThis when defaulting to globalThis.fetch (prevents browser Illegal invocation)", async () => {
+    const originalFetch = globalThis.fetch;
+    let receivedThis: unknown;
+    globalThis.fetch = async function (this: unknown) {
+      receivedThis = this;
+      return new Response(JSON.stringify({ fullHeight: 1, parameters: {} }), { status: 200 });
+    } as typeof fetch;
+
+    try {
+      const node = new ErgoNode("http://fake-node:9053");
+      await node.info();
+      expect(receivedThis).toBe(globalThis);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
 
 describe("Box lookup (findUniqueBox)", () => {
