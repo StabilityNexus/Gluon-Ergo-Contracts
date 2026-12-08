@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 (2026-12-08)
+
+- Added the mainnet deployments of the v3 Gluon Dollar (`gluon-dollar-v3`) and Gluon Gold (`gluon-gold-v3`) reactors to the bundled deployment data. Previously the list was empty.
+- Fixed `ErgoNode` calling the default `fetch` without its `globalThis` binding, which failed in browsers ("Illegal invocation").
+
 ## 2.0.1 (2026-10-20)
 
 - Renamed the npm organization from `@stabilitynexus` to `@stability-nexus`; the package is now published as `@stability-nexus/gluon-ergo-sdk`.
