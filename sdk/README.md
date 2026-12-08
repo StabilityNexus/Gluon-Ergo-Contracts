@@ -16,7 +16,7 @@ A TypeScript SDK for reading, quoting, and building transactions for [Gluon v3](
 ## Installation
 
 ```bash
-npm install @stability-nexus/gluon-ergo-sdk@next
+npm install @stability-nexus/gluon-ergo-sdk
 ```
 
 Peer dependencies: none. The SDK bundles and exports everything needed to read reactor boxes and build EIP-12 transactions.

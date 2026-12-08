@@ -12,7 +12,7 @@ describe("SDK Package & Documentation (A6)", () => {
     expect(pkg.version).toBe("2.1.0");
     expect(pkg.license).toBe("GPL-3.0-only");
     expect(pkg.type).toBe("module");
-    expect(pkg.publishConfig).toEqual({ access: "public", tag: "next" });
+    expect(pkg.publishConfig).toEqual({ access: "public", tag: "latest" });
     expect(pkg.exports["."].types).toBe("./dist/index.d.ts");
     expect(pkg.exports["."].import).toBe("./dist/index.js");
   });
