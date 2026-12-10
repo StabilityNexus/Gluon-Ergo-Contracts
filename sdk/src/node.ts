@@ -53,6 +53,12 @@ interface NodeBox {
   additionalRegisters: Record<string, string>;
 }
 
+interface UnconfirmedTx {
+  inputs?: { boxId: string }[];
+}
+
+const MEMPOOL_PAGE_SIZE = 50;
+
 export interface ErgoNodeOptions {
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -88,17 +94,18 @@ export class ErgoNode {
     const boxes = await this.live(
       await this.get<NodeBox[]>(`/blockchain/box/unspent/byTokenId/${tokenId}?${MEMPOOL_AWARE}&offset=0&limit=100`),
     );
-    const spent = await Promise.all(boxes.map((b) => this.spentInMempool(b.boxId)));
-    return boxes.filter((_, i) => !spent[i]);
+    return this.excludeMempoolSpent(boxes);
   }
 
   /** Unspent boxes of an address, including unconfirmed ones and excluding boxes spent in the mempool. */
   async unspentByAddress(address: string): Promise<Box<bigint>[]> {
-    const boxes = await this.post<NodeBox[]>(
-      `/blockchain/box/unspent/byAddress?${MEMPOOL_AWARE}&offset=0&limit=500`,
-      JSON.stringify(address),
+    const boxes = await this.live(
+      await this.post<NodeBox[]>(
+        `/blockchain/box/unspent/byAddress?${MEMPOOL_AWARE}&offset=0&limit=500`,
+        JSON.stringify(address),
+      ),
     );
-    return this.live(boxes);
+    return this.excludeMempoolSpent(boxes);
   }
 
   /**
@@ -110,6 +117,64 @@ export class ErgoNode {
     const live = await this.post<NodeBox[]>("/utxo/withPool/byIds", JSON.stringify(boxes.map((b) => b.boxId)));
     const ids = new Set(live.map((b) => b.boxId));
     return boxes.filter((b) => ids.has(b.boxId)).map(toBox);
+  }
+
+  /**
+   * Filters out boxes spent as inputs in the mempool (including unconfirmed parent boxes spent by chained
+   * mempool transactions). Falls back to per-box lookup if /transactions/unconfirmed returns 404.
+   */
+  private async excludeMempoolSpent(boxes: Box<bigint>[]): Promise<Box<bigint>[]> {
+    if (boxes.length === 0) return [];
+    const mempoolSpent = await this.mempoolSpentIds();
+    if (mempoolSpent !== undefined) {
+      return boxes.filter((b) => !mempoolSpent.has(b.boxId));
+    }
+    const spent = await Promise.all(boxes.map((b) => this.spentInMempool(b.boxId)));
+    return boxes.filter((_, i) => !spent[i]);
+  }
+
+  /** Box ids spent as inputs by transactions in the mempool, or undefined if the endpoint returns 404 or hits the page cap. */
+  private async mempoolSpentIds(): Promise<Set<string> | undefined> {
+    const MAX_MEMPOOL_PAGES = 200;
+    const spent = new Set<string>();
+    let offset = 0;
+    for (let pageNum = 0; pageNum < MAX_MEMPOOL_PAGES; pageNum++) {
+      const path = `/transactions/unconfirmed?limit=${MEMPOOL_PAGE_SIZE}&offset=${offset}`;
+      const request = `GET ${path}`;
+      let page: UnconfirmedTx[];
+      try {
+        const signal = AbortSignal.timeout(this.timeoutMs);
+        const response = await this.fetch(new URL(path, this.url), { signal });
+        if (offset === 0 && response.status === 404) return undefined;
+        page = await this.read<UnconfirmedTx[]>(response, request);
+      } catch (e) {
+        if (e instanceof GluonError) throw e;
+        const message = e instanceof Error ? e.message : String(e);
+        throw new GluonError("NODE_ERROR", `${request} failed: ${message}`);
+      }
+      if (!Array.isArray(page)) {
+        throw new GluonError("NODE_ERROR", `${request} failed: expected array of unconfirmed transactions`);
+      }
+      const before = spent.size;
+      for (const tx of page) {
+        if (!tx || typeof tx !== "object") {
+          throw new GluonError("NODE_ERROR", `${request} failed: invalid unconfirmed transaction entry`);
+        }
+        const inputs = tx.inputs ?? [];
+        if (!Array.isArray(inputs)) {
+          throw new GluonError("NODE_ERROR", `${request} failed: expected transaction inputs array`);
+        }
+        for (const input of inputs) {
+          if (input && typeof input.boxId === "string") {
+            spent.add(input.boxId);
+          }
+        }
+      }
+      if (page.length < MEMPOOL_PAGE_SIZE) return spent;
+      if (spent.size === before) return undefined;
+      offset += page.length;
+    }
+    return undefined;
   }
 
   /** Whether an unconfirmed transaction spends the box. */

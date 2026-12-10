@@ -154,4 +154,47 @@ describe("Input selection (selectInputs)", () => {
       ),
     );
   });
+
+  it("accounts for ergCredit when checking change box minimum without pulling extra ERG boxes", () => {
+    const boxToken = makeBox("b_token", 500_000n, [{ tokenId: TOKEN_A, amount: 10n }]);
+    const boxErg = makeBox("b_erg", 5_000_000n);
+
+    // Reactor releases 10_000_000 nanoERG against 3_000_000 nanoERG of outputs/fees,
+    // leaving 7_500_000 nanoERG of change even though boxToken holds only 500_000 nanoERG.
+    const selected = selectInputs([boxToken, boxErg], {
+      nanoErgs: 3_000_000n,
+      ergCredit: 10_000_000n,
+      tokens: [{ tokenId: TOKEN_A, amount: 10n }],
+    });
+
+    expect(selected.map((b) => b.boxId)).toEqual(["b_token"]);
+  });
+
+  it("pads change when accumulated ERG plus ergCredit leaves change below SAFE_MIN_BOX_VALUE", () => {
+    const boxToken = makeBox("b_token", 500_000n, [{ tokenId: TOKEN_A, amount: 10n }]);
+    const boxPad = makeBox("b_pad", 1_000_000n);
+
+    // 500_000 + 3_200_000 - 3_000_000 = 700_000 (< SAFE_MIN_BOX_VALUE), so boxPad is added.
+    const selected = selectInputs([boxToken, boxPad], {
+      nanoErgs: 3_000_000n,
+      ergCredit: 3_200_000n,
+      tokens: [{ tokenId: TOKEN_A, amount: 10n }],
+    });
+
+    expect(selected.map((b) => b.boxId)).toEqual(["b_token", "b_pad"]);
+  });
+
+  it("selects additional ERG boxes when ergCredit covers only part of nanoErgs", () => {
+    const boxToken = makeBox("b_token", 500_000n, [{ tokenId: TOKEN_A, amount: 10n }]);
+    const boxErg = makeBox("b_erg", 3_000_000n);
+
+    // Net needed from user = 4_000_000 - 1_500_000 = 2_500_000; boxToken has 500_000, so boxErg is added.
+    const selected = selectInputs([boxToken, boxErg], {
+      nanoErgs: 4_000_000n,
+      ergCredit: 1_500_000n,
+      tokens: [{ tokenId: TOKEN_A, amount: 10n }],
+    });
+
+    expect(selected.map((b) => b.boxId)).toEqual(["b_token", "b_erg"]);
+  });
 });

@@ -161,16 +161,19 @@ export function bucketStart(height: number): bigint {
   return BigInt(Math.floor(height / BLOCKS_PER_BUCKET) * BLOCKS_PER_BUCKET);
 }
 
-/** Number of buckets elapsed since the last recorded one (the contract's nDays), capped at BUCKETS. */
+/** Number of buckets elapsed since the last recorded one (the contract's nDays), clamped to [0, BUCKETS]. */
 export function elapsedBuckets(height: number, lastBucketBlock: bigint): number {
-  const n = Number((BigInt(height) - lastBucketBlock) / BigInt(BLOCKS_PER_BUCKET));
-  return n >= BUCKETS ? BUCKETS : n;
+  const diff = BigInt(height) - lastBucketBlock;
+  if (diff <= 0n) return 0;
+  const n = diff / BigInt(BLOCKS_PER_BUCKET);
+  return n >= BigInt(BUCKETS) ? BUCKETS : Number(n);
 }
 
 /** Shift a volume register by `nDays` buckets and add `amount` to the current bucket. */
 export function shiftVolumes(volumes: bigint[], nDays: number, amount: bigint): bigint[] {
-  if (nDays === 0) return [volumes[0] + amount, ...volumes.slice(1)];
-  return [amount, ...Array<bigint>(nDays - 1).fill(0n), ...volumes.slice(0, BUCKETS - nDays)];
+  const clamped = !Number.isFinite(nDays) || nDays <= 0 ? 0 : nDays >= BUCKETS ? BUCKETS : Math.trunc(nDays);
+  if (clamped === 0) return [volumes[0] + amount, ...volumes.slice(1)];
+  return [amount, ...Array<bigint>(clamped - 1).fill(0n), ...volumes.slice(0, BUCKETS - clamped)];
 }
 
 function sum(values: bigint[]): bigint {
@@ -252,22 +255,32 @@ export function betaDecayMinus(
   };
 }
 
+const MAX_LONG = 2n ** 63n - 1n;
+
 /**
  * Adjust Peg: when the fusion ratio is outside the healthy range, anyone may move the peg factor by 1 %.
- * Returns undefined when the reactor is healthy and the transaction is therefore not allowed.
+ * Returns undefined when the reactor is healthy or the peg factor cannot change further within Long bounds.
  */
 export function adjustPeg(s: ReactorState, minFee: bigint, oraclePrice: bigint): ReactorState | undefined {
+  if (s.pegFactor <= 0n) return undefined;
   const { q } = snapshot(s, minFee, oraclePrice);
-  if (q > Q_UPPER) return { ...s, pegFactor: (s.pegFactor * 99n) / 100n };
-  if (q < Q_LOWER) return { ...s, pegFactor: (s.pegFactor * 101n) / 100n };
+  if (q > Q_UPPER) {
+    const pegFactor = (s.pegFactor * 99n) / 100n;
+    return pegFactor !== s.pegFactor ? { ...s, pegFactor } : undefined;
+  }
+  if (q < Q_LOWER) {
+    const pegFactor = (s.pegFactor * 101n) / 100n;
+    return pegFactor !== s.pegFactor && pegFactor <= MAX_LONG ? { ...s, pegFactor } : undefined;
+  }
   return undefined;
 }
 
 /**
  * The states a reactor goes through while Adjust Peg is repeated until the reactor is healthy again: one
- * state per transaction, none if the reactor is already healthy.
+ * state per transaction, none if the reactor is already healthy or cannot reach the healthy range.
  */
 export function pegAdjustments(s: ReactorState, minFee: bigint, oraclePrice: bigint, limit = 10_000): ReactorState[] {
+  if (oraclePrice <= 0n || s.totalNeutrons <= s.neutrons) return [];
   const states: ReactorState[] = [];
   for (let next = adjustPeg(s, minFee, oraclePrice); next; next = adjustPeg(next, minFee, oraclePrice)) {
     if (states.length === limit) throw new Error(`Adjust Peg does not make the reactor healthy within ${limit} steps`);
